@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Sketchpad",
+    "description": "The model draws pure-vector sketches with layer-per-object grouping (table, chairs, etc.) via the sketch tool; you co-edit on the canvas by moving, scaling, rotating layers or single shapes, reordering z-stacking within a layer, freehand brush drawing, and right-click copy/paste/cut/delete with undo/redo. Send an exact diff (what changed and what stayed unchanged) back to the model in one click. Exports multi-layer SVG (Inkscape compatible) and a Doubao/Seedream bundle (hi-res PNG + per-layer object legend). Open via the Sketchpad panel in the left sidebar or the conversation header button. Drafts auto-save to .dsh-sketch/ in the workspace; disabling the plugin removes the sketch tool while keeping saved files.",
+    "detail": "docs/DETAIL.md"
+  }
+}

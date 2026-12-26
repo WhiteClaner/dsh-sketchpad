@@ -1,0 +1,64 @@
+{
+  "name": "dsh-sketchpad",
+  "version": "1.0.1",
+  "description": "Layered vector sketchpad for DeepSeek Harness: model draws per-object layers, you edit on canvas and send exact diffs back. Multi-layer SVG export & Doubao/Seedream PNG bundle.",
+  "type": "module",
+  "main": "./index.js",
+  "icon": "./icon.svg",
+  "author": "WhiteClaner",
+  "license": "MIT",
+  "homepage": "https://github.com/WhiteClaner/dsh-sketchpad",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/WhiteClaner/dsh-sketchpad.git"
+  },
+  "bugs": {
+    "url": "https://github.com/WhiteClaner/dsh-sketchpad/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "dsh-bundle",
+    "sketch",
+    "sketchpad",
+    "vector",
+    "svg",
+    "canvas",
+    "layered-drawing",
+    "seedream"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "README.en.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.3"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}

@@ -1,0 +1,6 @@
+# 统一跨平台换行符，避免 Windows LF/CRLF 转换警告
+* text=auto eol=lf
+*.svg text eol=lf
+*.png binary
+*.jpg binary
+*.webp binary

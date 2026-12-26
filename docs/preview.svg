@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="300" viewBox="0 0 640 300">
+  <rect width="640" height="300" rx="18" fill="#f2f5fa"/>
+  <!-- Left layer list panel -->
+  <rect x="24" y="32" width="126" height="236" rx="12" fill="#ffffff" stroke="#d4dce8" stroke-width="1.5"/>
+  <rect x="38" y="52" width="98" height="30" rx="6" fill="#e6f0fb" stroke="#247bbf" stroke-width="1.5"/>
+  <circle cx="52" cy="67" r="5" fill="#b98a5e"/>
+  <rect x="64" y="62" width="58" height="10" rx="5" fill="#5a789c"/>
+  <rect x="38" y="90" width="98" height="30" rx="6" fill="#f4f6fa"/>
+  <circle cx="52" cy="105" r="5" fill="#5da884"/>
+  <rect x="64" y="100" width="52" height="10" rx="5" fill="#93a2b8"/>
+  <rect x="38" y="128" width="98" height="30" rx="6" fill="#f4f6fa"/>
+  <circle cx="52" cy="143" r="5" fill="#5da884"/>
+  <rect x="64" y="138" width="58" height="10" rx="5" fill="#93a2b8"/>
+  <!-- Canvas paper -->
+  <rect x="170" y="32" width="304" height="236" rx="12" fill="#ffffff" stroke="#d4dce8" stroke-width="1.5"/>
+  <!-- Table shapes -->
+  <rect x="242" y="138" width="150" height="16" rx="4" fill="#c89b6d"/>
+  <rect x="256" y="154" width="12" height="64" rx="2" fill="#a6784c"/>
+  <rect x="366" y="154" width="12" height="64" rx="2" fill="#a6784c"/>
+  <!-- Left chair -->
+  <rect x="202" y="128" width="12" height="50" rx="3" fill="#6cb28d" transform="rotate(-6 208 153)"/>
+  <rect x="198" y="170" width="40" height="10" rx="3" fill="#5da884"/>
+  <!-- Right chair rotated group -->
+  <g transform="rotate(8 468 170)">
+    <rect x="454" y="128" width="12" height="50" rx="3" fill="#6cb28d"/>
+    <rect x="446" y="170" width="40" height="10" rx="3" fill="#5da884"/>
+    <rect x="482" y="178" width="8" height="36" rx="2" fill="#4b8a6c"/>
+  </g>
+  <!-- Selection box around table layer -->
+  <g>
+    <rect x="238" y="120" width="158" height="110" rx="3" fill="none" stroke="#247bbf" stroke-width="2" stroke-dasharray="6 4"/>
+    <line x1="317" y1="120" x2="317" y2="100" stroke="#247bbf" stroke-width="2"/>
+    <circle cx="317" cy="96" r="6" fill="#247bbf"/>
+    <rect x="233" y="115" width="10" height="10" fill="#ffffff" stroke="#247bbf" stroke-width="2"/>
+    <rect x="391" y="115" width="10" height="10" fill="#ffffff" stroke="#247bbf" stroke-width="2"/>
+    <rect x="391" y="225" width="10" height="10" fill="#ffffff" stroke="#247bbf" stroke-width="2"/>
+    <rect x="233" y="225" width="10" height="10" fill="#ffffff" stroke="#247bbf" stroke-width="2"/>
+  </g>
+  <!-- Right properties & send card -->
+  <rect x="490" y="32" width="126" height="236" rx="12" fill="#ffffff" stroke="#d4dce8" stroke-width="1.5"/>
+  <rect x="504" y="52" width="60" height="8" rx="4" fill="#8ea0b8"/>
+  <rect x="504" y="70" width="98" height="22" rx="5" fill="#f2f5fa"/>
+  <rect x="504" y="100" width="98" height="22" rx="5" fill="#f2f5fa"/>
+  <rect x="504" y="130" width="44" height="44" rx="8" fill="#c89b6d"/>
+  <rect x="556" y="130" width="44" height="44" rx="8" fill="#6cb28d"/>
+  <rect x="502" y="210" width="102" height="40" rx="9" fill="#247bbf"/>
+  <path d="M548 238v-14m-7 7 7-7 7 7" fill="none" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
