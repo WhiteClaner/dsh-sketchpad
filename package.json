@@ -1,6 +1,6 @@
 {
   "name": "dsh-sketchpad",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Layered vector sketchpad for DeepSeek Harness: model draws per-object layers, you edit on canvas and send exact diffs back. Multi-layer SVG export & Doubao/Seedream PNG bundle.",
   "type": "module",
   "main": "./index.js",
@@ -47,7 +47,7 @@
     "LICENSE"
   ],
   "engines": {
-    "dsh": "^0.3.0-rc.3"
+    "dsh": "^0.4.0-rc.2"
   },
   "dsh": {
     "bundle": {

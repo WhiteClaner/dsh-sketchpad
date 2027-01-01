@@ -4,7 +4,7 @@
 >
 > 一个为 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/DeepSeek-Harness) 打造的多图层纯矢量草图协作画板。
 
-[English README](README.en.md) · [License: MIT](LICENSE) · 适用版本：`dsh ^0.3.0-rc.3`
+[English README](README.en.md) · [License: MIT](LICENSE) · 适用版本：`dsh ^0.4.0-rc.2`（已适配 DSH 0.4.0 系列；0.3.x 请使用插件 1.0.1）
 
 ![dsh-sketchpad 预览](docs/preview.svg)
 
