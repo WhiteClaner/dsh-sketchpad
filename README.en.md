@@ -4,7 +4,7 @@
 >
 > A collaborative multi-layer pure-vector sketchpad plugin for [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/DeepSeek-Harness).
 
-[中文 README](README.md) · [License: MIT](LICENSE) · Requires `dsh ^0.4.0-rc.2` (adapted for DSH 0.4.0; use plugin 1.0.1 on DSH 0.3.x)
+[中文 README](README.md) · [License: MIT](LICENSE) · Requires `dsh >=0.3.0-rc.3` (one package compatible with DSH 0.3.x, 0.4.x and rc prereleases, and no longer version-gated for later releases; earlier 0.2.x is untested)
 
 ![dsh-sketchpad preview](docs/preview.svg)
 
