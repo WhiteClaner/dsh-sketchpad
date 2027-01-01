@@ -11,7 +11,10 @@ window.__ModuleLoader__.load({
     const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100
     const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n))
     const clone = typeof structuredClone === 'function' ? (v) => structuredClone(v) : (v) => JSON.parse(JSON.stringify(v))
-    const uid = (p) => `${p}_${Math.random().toString(16).slice(2, 8)}`
+    const uid = (p) => {
+      const bytes = window.crypto.getRandomValues(new Uint8Array(10))
+      return p + '_' + Array.from(bytes, b => b.toString(16).padStart(2,'0')).join('')
+    }
     const deg2rad = (d) => (d * Math.PI) / 180
     const stamp = () => {
       const d = new Date()
@@ -84,9 +87,7 @@ window.__ModuleLoader__.load({
         case 'path': {
           const pts = pathCoords(s.d)
           if (!pts.length) return { x: 0, y: 0, w: 40, h: 40 }
-          const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y)
-          const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys)
-          return { x: minX, y: minY, w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY) }
+          return boundsOfCorners(pts)
         }
         case 'text': {
           let units = 0
@@ -102,22 +103,30 @@ window.__ModuleLoader__.load({
       const tokens = String(d || '').match(/[a-zA-Z]|-?\d*\.?\d+(?:e[-+]?\d+)?/gi) || []
       const arity = { m: 2, l: 2, h: 1, v: 1, c: 6, s: 4, q: 4, t: 2, a: 7, z: 0 }
       const pts = []
-      let cmd = '', i = 0, x = 0, y = 0
+      let cmd = ''
+      let i = 0
+      let x = 0, y = 0, startX = 0, startY = 0
       while (i < tokens.length) {
         if (/^[a-zA-Z]$/.test(tokens[i])) {
           cmd = tokens[i++]
-          if (cmd.toLowerCase() === 'z') { pts.push({ x, y }); continue }
+          if (cmd.toLowerCase() === 'z') {
+            x = startX
+            y = startY
+            cmd = ''
+            continue
+          }
         }
         if (!cmd) { i++; continue }
         const lower = cmd.toLowerCase()
         const n = arity[lower]
-        if (n === undefined || i + n > tokens.length) break
-        const vals = tokens.slice(i, i + n).map(Number)
-        if (vals.some((v) => !Number.isFinite(v))) { i += n; continue }
+        if (!n || i + n > tokens.length) break
+        const rawVals = tokens.slice(i, i + n).map(Number)
+        if (rawVals.some((v) => !Number.isFinite(v))) { i += n; continue }
+        const vals = rawVals.map((v) => clamp(v, -1e6, 1e6))
         i += n
         const rel = cmd !== cmd.toUpperCase()
         switch (lower) {
-          case 'm': x = rel ? x + vals[0] : vals[0]; y = rel ? y + vals[1] : vals[1]; pts.push({ x, y }); cmd = rel ? 'l' : 'L'; break
+          case 'm': x = rel ? x + vals[0] : vals[0]; y = rel ? y + vals[1] : vals[1]; startX = x; startY = y; pts.push({ x, y }); cmd = rel ? 'l' : 'L'; break
           case 'l': x = rel ? x + vals[0] : vals[0]; y = rel ? y + vals[1] : vals[1]; pts.push({ x, y }); break
           case 'h': x = rel ? x + vals[0] : vals[0]; pts.push({ x, y }); break
           case 'v': y = rel ? y + vals[0] : vals[0]; pts.push({ x, y }); break
@@ -133,7 +142,7 @@ window.__ModuleLoader__.load({
           case 't': x = rel ? x + vals[0] : vals[0]; y = rel ? y + vals[1] : vals[1]; pts.push({ x, y }); break
           case 'a': {
             const ex = rel ? x + vals[5] : vals[5], ey = rel ? y + vals[6] : vals[6]
-            if (vals[0] > 0 && vals[1] > 0) pts.push({ x: x + vals[0], y: y + vals[1] }, { x: x - vals[0], y: y - vals[1] })
+            if (vals[0] > 0 && vals[1] > 0) { pts.push({ x: x + vals[0], y: y + vals[1] }, { x: x - vals[0], y: y - vals[1] }) }
             x = ex; y = ey; pts.push({ x, y }); break
           }
         }
@@ -142,8 +151,13 @@ window.__ModuleLoader__.load({
     }
 
     function boundsOfCorners(pts) {
-      const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y)
-      const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys)
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+      for (const p of pts) {
+        minX = Math.min(minX,p.x)
+        minY = Math.min(minY,p.y)
+        maxX = Math.max(maxX,p.x)
+        maxY = Math.max(maxY,p.y)
+      }
       return { x: minX, y: minY, w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY) }
     }
 
@@ -286,15 +300,21 @@ window.__ModuleLoader__.load({
       }
     })()
 
-    async function api(action, payload = {}) {
+    function pngSize({width, height}) {
+      const scale = Math.min(2, 8192 / width, 8192 / height, Math.sqrt(16000000 / (width * height)))
+      return { width: Math.max(1, Math.floor(width * scale)), height: Math.max(1, Math.floor(height * scale)) }
+    }
+
+    async function api(action, payload = {}, keepalive = false) {
+      const body = JSON.stringify({ action, ...payload })
       const res = await fetch(apiUrl, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ action, ...payload }),
+        body, keepalive: Boolean(keepalive && new Blob([body]).size < 60000),
       })
       const data = await res.json().catch(() => ({}))
-      if (!res.ok && !data.message) throw new Error(`HTTP ${res.status}`)
-      return data
+      if (!res.ok && !data.message) data.message = `HTTP ${res.status}`
+      return { ...data, status: res.status }
     }
 
     // 跨组件共享“当前最近使用的会话”（仅用户主动点击右上角「画板」或手动选择时更新）
@@ -639,6 +659,12 @@ window.__ModuleLoader__.load({
       const [brushWidth, setBrushWidth] = useState(() => {
         try { return clamp(Number(localStorage.getItem('dsh-sketch:brushWidth')) || 3.5, 1, 24) } catch { return 3.5 }
       })
+      const [blocked, setBlocked] = useState('')
+      const blockedRef = useRef('')
+      const canRetryRef = useRef(false)
+      const sendingRef = useRef(false)
+      const disposedRef = useRef(false)
+      const switchRef = useRef(0)
       const [sending, setSending] = useState(false)
       const [drawPreview, setDrawPreview] = useState(null)
       const [historyTick, setHistoryTick] = useState(0)
@@ -691,82 +717,105 @@ window.__ModuleLoader__.load({
 
       const scheduleSave = useCallback(() => {
         dirtyRef.current = true
+        if (blockedRef.current) return
         if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
         saveTimerRef.current = setTimeout(() => { void flushSaveRef.current() }, 400)
       }, [])
 
-      const flushSave = useCallback(async () => {
-        if (saveTimerRef.current) { clearTimeout(saveTimerRef.current); saveTimerRef.current = null }
+      // 自动保存、离开、手动保存与发送共用同一条队列。只确认发出的快照。
+      const flushSave = useCallback(async (options = {}) => {
+        clearTimeout(saveTimerRef.current)
+        saveTimerRef.current = null
         if (savingPromiseRef.current) {
           saveAgainRef.current = true
           return savingPromiseRef.current
         }
         const sid = sessionRef.current
         const snap = docRef.current
-        if (!sid || !snap || !dirtyRef.current) return true
+        if (blockedRef.current) return false
+        if (!sid || !snap || (!options.send && !dirtyRef.current)) return true
+        const sentRev = revRef.current
+        const pause = (message) => {
+          blockedRef.current = message
+          setBlocked(message)
+          dirtyRef.current = true
+        }
         const promise = (async () => {
           savingRef.current = true
-          dirtyRef.current = false
-          const sentRev = revRef.current
-          let ok = false
           try {
-            const res = await api('save', { sessionId: sid, doc: snap, baseRev: sentRev })
-            if (sessionRef.current === sid && res && res.ok) {
-              revRef.current = res.rev
-              retryCountRef.current = 0
-              const nd = res.diff || { isEmpty: true, text: '', counts: { changedSections: 0 } }
-              setDiff((prev) => (prev.text === nd.text && prev.isEmpty === nd.isEmpty ? prev : nd))
-              // 仅在 Host 返回了合并后的新文档且本地无新编辑时才替换引用，避免每次保存全量重渲染
-              if (res.doc && docRef.current === snap) {
-                docRef.current = res.doc
-                setDoc(res.doc)
-                dirtyRef.current = false
-              } else if (docRef.current !== snap) {
-                dirtyRef.current = true
-              } else {
-                dirtyRef.current = false
-              }
-              if (res.warning) showToast(res.warning, 'error')
-              ok = true
-            } else if (sessionRef.current === sid) {
-              dirtyRef.current = true
-              retryCountRef.current += 1
-              const now = Date.now()
-              if (now - lastSaveWarnAtRef.current > 10000) {
-                lastSaveWarnAtRef.current = now
-                showToast('自动保存未成功（将自动重试），你的修改仍保留在画板上', 'error')
-              }
+            const res = await api(options.send ? 'send' : 'save',
+              { sessionId: sid, doc: snap, baseRev: sentRev, note: options.note }, options.keepalive)
+            if (sessionRef.current !== sid) return false
+            if (options.send) {
+              setSendFeedback({kind:res.ok ? 'success' : 'error', text:[res.message,res.warning].filter(Boolean).join('\n')})
+              if (res.ok) setNote(current => current === options.note ? '' : current)
             }
+            if (res.conflict || res.status === 422 || res.status === 413) {
+              canRetryRef.current = !res.conflict
+              pause(res.message || '请下载本地备份，检查画布大小和内容。')
+              return false
+            }
+            if (!Number.isSafeInteger(res.rev) || res.rev < sentRev || res.persisted === false) {
+              throw new Error(res.message || res.warning || '未收到有效的保存确认')
+            }
+            const edited = docRef.current !== snap
+            if (edited && res.doc && (res.merged || res.normalized) && JSON.stringify(res.doc) !== JSON.stringify(snap)) {
+              canRetryRef.current = false
+              pause('保存期间本地和服务器都发生了变化。请下载本地备份，再载入最新画布。')
+              return false
+            }
+            revRef.current = res.rev
+            retryCountRef.current = 0
+            dirtyRef.current = edited
+            if (res.doc && !edited) {
+              if (res.merged) {
+                historyRef.current = []
+                redoRef.current = []
+                setHistoryTick(n => n + 1)
+              }
+              docRef.current = res.doc
+              setDoc(res.doc)
+            }
+            if (res.diff) setDiff(res.diff)
+            else if (options.send && res.ok) setDiff({isEmpty:true,text:'',counts:{changedSections:0}})
+            if (res.warning) showToast(res.warning,'error')
+            return res.ok === true
           } catch (err) {
-            if (sessionRef.current === sid) dirtyRef.current = true
-            retryCountRef.current += 1
-            const now = Date.now()
-            if (now - lastSaveWarnAtRef.current > 10000) {
-              lastSaveWarnAtRef.current = now
-              showToast('自动保存遇到网络问题，正在后台重试', 'error')
+            if (sessionRef.current !== sid) return false
+            dirtyRef.current = true
+            retryCountRef.current++
+            const message = err?.message || '网络异常'
+            if (options.send) setSendFeedback({kind:'error',text:'发送状态未确认，请先核对会话。只自动重试保存。' + message})
+            if (Date.now() - lastSaveWarnAtRef.current > 10000) {
+              lastSaveWarnAtRef.current = Date.now()
+              showToast('草稿保存未确认，将重试。' + message, 'error')
             }
+            return false
           } finally {
             savingRef.current = false
             savingPromiseRef.current = null
-            if ((dirtyRef.current || saveAgainRef.current) && sessionRef.current === sid) {
-              saveAgainRef.current = false
-              const delay = retryCountRef.current > 0 ? Math.min(6000, 600 * Math.pow(2, retryCountRef.current - 1)) : 100
-              if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+            const again = saveAgainRef.current
+            saveAgainRef.current = false
+            if ((dirtyRef.current || again) && sessionRef.current === sid && !blockedRef.current && !disposedRef.current) {
+              const n = retryCountRef.current
+              const delay = n ? Math.min(6000,600 * 2 ** (n-1)) : 100
+              clearTimeout(saveTimerRef.current)
               saveTimerRef.current = setTimeout(() => { void flushSaveRef.current() }, delay)
             }
           }
-          return ok
         })()
         savingPromiseRef.current = promise
         return promise
       }, [showToast])
       flushSaveRef.current = flushSave
 
-      // 导出/离开前统一等待保存状态机收敛，避免与在途保存并发或误清 dirty
       const ensureSaved = useCallback(async () => {
-        if (saveTimerRef.current) { clearTimeout(saveTimerRef.current); saveTimerRef.current = null }
-        if (savingPromiseRef.current) await savingPromiseRef.current
-        if (dirtyRef.current) return await flushSave()
+        const sid = sessionRef.current
+        while (savingPromiseRef.current || dirtyRef.current) {
+          if (blockedRef.current || !docRef.current || !sid) return false
+          const ok = await (savingPromiseRef.current || flushSave())
+          if (!ok || sid !== sessionRef.current) return false
+        }
         return true
       }, [flushSave])
 
@@ -824,41 +873,11 @@ window.__ModuleLoader__.load({
         scheduleSave()
       }, [scheduleSave])
 
-      const flushBeforeLeave = useCallback(() => {
-        if (saveTimerRef.current) { clearTimeout(saveTimerRef.current); saveTimerRef.current = null }
-        if (!dirtyRef.current || !docRef.current || !sessionRef.current) return
-        if (savingPromiseRef.current) { saveAgainRef.current = true; return }
+      const flushBeforeLeave = useCallback(async () => {
         const sid = sessionRef.current
-        const payload = docRef.current
-        const sentRev = revRef.current
-        dirtyRef.current = false
-        savingRef.current = true
-        const p = fetch(apiUrl, {
-          method: 'POST', keepalive: true,
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ action: 'save', sessionId: sid, doc: payload, baseRev: sentRev }),
-        })
-          .then((r) => r.json())
-          .then((res) => {
-            if (sessionRef.current === sid && res && res.ok) {
-              revRef.current = res.rev
-              if (res.doc && docRef.current === payload) {
-                docRef.current = res.doc
-                setDoc(res.doc)
-              }
-              dirtyRef.current = false
-            } else if (sessionRef.current === sid) {
-              dirtyRef.current = true
-            }
-          })
-          .catch(() => { if (sessionRef.current === sid) dirtyRef.current = true })
-          .finally(() => {
-            savingRef.current = false
-            // 只在自己仍是当前保存任务时清理引用，避免覆盖新启动的保存 Promise
-            if (savingPromiseRef.current === p) savingPromiseRef.current = null
-          })
-        savingPromiseRef.current = p
-      }, [])
+        if (savingPromiseRef.current) await savingPromiseRef.current
+        if (sid === sessionRef.current && dirtyRef.current) await flushSave({keepalive:true})
+      }, [flushSave])
 
       const byIdRef = useRef(byId)
       byIdRef.current = byId
@@ -889,15 +908,39 @@ window.__ModuleLoader__.load({
 
       // 仅在组件卸载时执行一次清理；卸载前 flush 最后一笔未保存的草稿
       useEffect(() => {
+        disposedRef.current = false
         refreshSessions()
+        const beforeUnload = event => {
+          if (dirtyRef.current || savingRef.current) {
+            event.preventDefault()
+            event.returnValue = ''
+          }
+        }
+        window.addEventListener('beforeunload', beforeUnload)
         const onPageHide = () => flushBeforeLeave()
         const onVisibility = () => { if (typeof document !== 'undefined' && document.visibilityState === 'hidden') flushBeforeLeave() }
         window.addEventListener('pagehide', onPageHide)
         if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
-        const unsub = shared.subscribe((id) => {
-          userPickedRef.current = false
+        const unsub = shared.subscribe(async (id) => {
+          const seq = ++switchRef.current
           if (id && id !== sessionRef.current) {
-            flushBeforeLeave()
+            if (dirtyRef.current || savingPromiseRef.current) {
+              if (!await ensureSaved() || dirtyRef.current || savingRef.current) {
+                if (seq === switchRef.current) showToast('草稿未保存，已暂停切换会话。请先备份或重试。','error')
+                return
+              }
+            }
+            if (disposedRef.current || seq !== switchRef.current) return
+            clearTimeout(saveTimerRef.current)
+            dragRef.current = null
+            docRef.current = null
+            setDrawPreview(null)
+            setNote('')
+            setPaths(null)
+            setSendFeedback(null)
+            setEditingLayerName(null)
+            setCtxMenu(null)
+            setGuideModal(null)
             historyRef.current = []
             redoRef.current = []
             dirtyRef.current = false
@@ -912,6 +955,9 @@ window.__ModuleLoader__.load({
           }
         })
         return () => {
+          disposedRef.current = true
+          ++switchRef.current
+          window.removeEventListener('beforeunload', beforeUnload)
           unsub()
           // 卸载时延后一拍保存，避免同步 JSON.stringify 阻塞返回对话/切页面的首帧
           const timer = setTimeout(() => { flushBeforeLeave() }, 0)
@@ -920,7 +966,7 @@ window.__ModuleLoader__.load({
           if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
           void timer
         }
-      }, [refreshSessions, flushBeforeLeave])
+      }, [refreshSessions, flushBeforeLeave, ensureSaved, showToast])
 
       // 主视图会话变化（用户切换了正在查看的主会话）时自动跟随到新会话画板；
       // 仅在主视图 id 字符串变化时触发，避免其它会话状态刷新导致反复跳走。
@@ -941,26 +987,32 @@ window.__ModuleLoader__.load({
         if (!sessionId) return
         let cancelled = false
         let firstLoad = true
+        let pulling = false
 
         const pull = async () => {
+          if (pulling || cancelled) return
+          pulling = true
+          const known = revRef.current
           try {
             // 轮询只请求增量：rev 未变时 Host 只回状态字节，不回传整个画布 JSON
             const res = await api('get', firstLoad ? { sessionId } : { sessionId, knownRev: revRef.current })
-            if (cancelled || !res.ok) return
+            if (cancelled || sessionRef.current !== sessionId || known !== revRef.current) return
+            if (!res.ok) throw new Error(res.message || '加载失败')
             setAgentStatus((prev) => (prev === (res.agentStatus || 'idle') ? prev : (res.agentStatus || 'idle')))
             setAgentOnline(res.agentOnline !== false)
             if (res.unchanged) { firstLoad = false; return }
             if (res.paths) setPaths(res.paths)
             const revChanged = res.rev !== revRef.current
-            if (firstLoad || (revChanged && !dirtyRef.current && !savingRef.current && !dragRef.current)) {
+            if ((firstLoad || revChanged) && !dirtyRef.current && !savingRef.current && !dragRef.current) {
               revRef.current = res.rev
               const nextDoc = res.doc
+              const previousDoc = docRef.current
               docRef.current = nextDoc
               setDoc(nextDoc)
               setDiff(res.diff || { isEmpty: true, text: '', counts: { changedSections: 0 } })
               dirtyRef.current = false
               // 仅当模型真正刷新过画布时清空撤销栈；自己保存后的 rev 变化不能清掉用户的撤销能力
-              if (!firstLoad && res.lastModifiedBy === 'model' && (historyRef.current.length || redoRef.current.length)) {
+              if (!firstLoad && (historyRef.current.length || redoRef.current.length) && JSON.stringify(previousDoc) !== JSON.stringify(nextDoc)) {
                 historyRef.current = []
                 redoRef.current = []
                 setHistoryTick((n) => n + 1)
@@ -982,7 +1034,7 @@ window.__ModuleLoader__.load({
             firstLoad = false
           } catch (err) {
             if (firstLoad && !cancelled) showToast(err?.message || '加载画布失败', 'error')
-          }
+          } finally { pulling = false }
         }
 
         pull()
@@ -1870,6 +1922,7 @@ window.__ModuleLoader__.load({
         if (!docRef.current || !sessionId) return
         try {
           const saved = await ensureSaved()
+          if (sessionRef.current !== sessionId || !docRef.current) return
           if (!saved) {
             setSendFeedback({ kind: 'error', text: '草稿尚未保存成功，已按当前画布导出；请留意顶部保存提示并稍后重试。' })
           }
@@ -1897,17 +1950,18 @@ window.__ModuleLoader__.load({
         }
       }
 
-      // 导出 2x 高清 PNG（位图供豆包视觉/Seedream 图生图使用）+ 自动生成并复制图层含义说明
+      // 导出最高 2x 高清 PNG（位图供豆包视觉/Seedream 图生图使用）+ 自动生成并复制图层含义说明
       const exportForDoubao = async () => {
         if (!docRef.current || !sessionId || exportingDoubao) return
         setExportingDoubao(true)
         try {
-          const d = clone(docRef.current)
           const saved = await ensureSaved()
+          if (sessionRef.current !== sessionId || !docRef.current) return
+          const d = clone(docRef.current)
           const res = await api('export_svg', { sessionId, doc: d })
           if (!res.ok || !res.svg) throw new Error(res.message || '生成矢量图失败')
 
-          const scale = 2
+          const size = pngSize(d)
           const pngBlob = await new Promise((resolve, reject) => {
             const svgBlob = new Blob([res.svg], { type: 'image/svg+xml;charset=utf-8' })
             const url = URL.createObjectURL(svgBlob)
@@ -1917,9 +1971,10 @@ window.__ModuleLoader__.load({
               clearTimeout(timer)
               try {
                 const canvas = document.createElement('canvas')
-                canvas.width = Math.round(d.width * scale)
-                canvas.height = Math.round(d.height * scale)
+                canvas.width = size.width
+                canvas.height = size.height
                 const c2d = canvas.getContext('2d')
+                if (!c2d) throw new Error('浏览器无法分配画布，请改用 SVG 导出')
                 c2d.fillStyle = d.background && d.background !== 'none' ? d.background : '#ffffff'
                 c2d.fillRect(0, 0, canvas.width, canvas.height)
                 c2d.drawImage(img, 0, 0, canvas.width, canvas.height)
@@ -1955,7 +2010,7 @@ window.__ModuleLoader__.load({
           const copied = await copyTextToClipboard(guide)
           setSendFeedback({
             kind: 'success',
-            text: `已下载高清 PNG（${fileName}）${copied ? '，给豆包的说明也已自动复制到剪贴板！' : '，说明已生成（请点击查看说明复制）！'}${saved ? '' : '（草稿保存待重试）'}去豆包上传图片并粘贴说明即可。`,
+            text: `已下载 PNG（${size.width}×${size.height}，${fileName}）${copied ? '，给豆包的说明也已自动复制到剪贴板！' : '，说明已生成（请点击查看说明复制）！'}${saved ? '' : '（草稿保存待重试）'}去豆包上传图片并粘贴说明即可。`,
           })
           setGuideModal({ fileName, text: guide, copied, isSvg: false, saved })
         } catch (err) {
@@ -1979,45 +2034,52 @@ window.__ModuleLoader__.load({
       }
 
       const sendToModel = async () => {
-        if (!sessionId || !docRef.current || sending) return
+        if (!sessionId || !docRef.current || sendingRef.current || blockedRef.current) return
+        sendingRef.current = true
         setSending(true)
-        setSendFeedback({ kind: 'info', text: '正在把画布和你的修改发送给模型…' })
+        setSendFeedback({kind:'info',text:'正在提交画布和附言…'})
         try {
-          if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
-          const sentDoc = docRef.current
-          const res = await api('send', { sessionId, doc: sentDoc, baseRev: revRef.current, note })
-          if (typeof res.rev === 'number') {
-            revRef.current = res.rev
-          }
-          if (res.doc && docRef.current === sentDoc) {
-            docRef.current = res.doc
-            setDoc(res.doc)
-            dirtyRef.current = false
-          } else if (res.ok) {
-            dirtyRef.current = false
-          } else if (docRef.current !== sentDoc) {
-            // 发送期间又有新修改，确保它们稍后保存
-            scheduleSave()
-          } else {
-            dirtyRef.current = false
-          }
-          if (res.ok) {
-            setDiff({ isEmpty: true, text: '', counts: { changedSections: 0 } })
-            setNote('')
-            setSendFeedback({
-              kind: res.warning ? 'info' : 'success',
-              text: [res.message || '已发送给模型！', res.warning].filter(Boolean).join('\n'),
-            })
-            if (res.warning) showToast(res.warning, 'error')
-          } else {
-            if (res.diff) setDiff(res.diff)
-            setSendFeedback({ kind: res.nothingToSend || res.offline ? 'info' : 'error', text: res.message || '发送失败' })
-          }
-        } catch (err) {
-          setSendFeedback({ kind: 'error', text: `发送出错：${err?.message || '网络异常'}。你的修改仍在画板上，请重试。` })
+          while (savingPromiseRef.current) await savingPromiseRef.current
+          if (sessionRef.current !== sessionId || disposedRef.current || blockedRef.current) return
+          await flushSave({send:true,note})
         } finally {
+          sendingRef.current = false
           setSending(false)
         }
+      }
+
+      const backupLocal = () => {
+        if (!docRef.current) return
+        const json = JSON.stringify({version:1,sessionId,baseRev:revRef.current,doc:docRef.current,note})
+        const url = URL.createObjectURL(new Blob([json],{type:'application/json'}))
+        const link = document.createElement('a')
+        link.href = url
+        link.download = `sketch-local-${stamp()}.json`
+        document.body.appendChild(link)
+        link.click()
+        link.remove()
+        setTimeout(() => URL.revokeObjectURL(url),5000)
+      }
+
+      const reloadLatest = async () => {
+        if (!window.confirm('载入会舍弃当前未保存的内容。请确认已下载本地备份。继续吗？')) return
+        const snap = docRef.current
+        try {
+          const res = await api('get',{sessionId})
+          if (sessionRef.current !== sessionId || docRef.current !== snap || !blockedRef.current) return
+          if (!res.ok || !res.doc) throw new Error(res.message || '载入失败')
+          historyRef.current = []
+          redoRef.current = []
+          revRef.current = res.rev
+          docRef.current = res.doc
+          dirtyRef.current = false
+          blockedRef.current = ''
+          setBlocked('')
+          setSelected({layerId:null,shapeId:null})
+          setDoc(res.doc)
+          setDiff(res.diff)
+          setSendFeedback(null)
+        } catch (e) { showToast(e.message,'error') }
       }
 
       // ---------- 渲染 ----------
@@ -2145,14 +2207,17 @@ window.__ModuleLoader__.load({
       const canUndo = historyRef.current.length > 0 && historyTick >= 0
       const canRedo = redoRef.current.length > 0 && historyTick >= 0
 
-      // 返回对话：先立即切换视图保证零延迟响应，草稿保存放到后台异步执行
-      const handleBackToChat = () => {
+      // 返回对话前等待保存确认
+      const handleBackToChat = async () => {
+        if (!await ensureSaved() || dirtyRef.current || savingRef.current) {
+          showToast('尚未保存，请先重试或下载本地备份。','error')
+          return
+        }
         let switched = false
         if (ctxLayout && typeof ctxLayout.selectPanel === 'function') {
           try { ctxLayout.selectPanel(null); switched = true } catch { /* fallback */ }
         }
         if (!switched) openPanelById(null)
-        setTimeout(() => { flushBeforeLeave() }, 0)
       }
 
       const buildContextMenuItems = () => {
@@ -2259,7 +2324,7 @@ window.__ModuleLoader__.load({
         // 顶栏
         h('div', { className: 'sk-topbar' },
           h('div', { className: 'sk-topbar-left' },
-            h('button', { type: 'button', className: 'sk-btn sk-btn-ghost', onClick: handleBackToChat, title: '立即返回当前对话（草稿已在后台保存）' }, '← 返回对话'),
+            h('button', { type: 'button', className: 'sk-btn sk-btn-ghost', onClick: handleBackToChat, title: '保存草稿后返回当前对话' }, '← 返回对话'),
             h('div', { className: 'sk-brand' },
               h('span', { className: 'sk-brand-dot' }),
               h('span', null, '矢量草图协作画板'),
@@ -2267,7 +2332,7 @@ window.__ModuleLoader__.load({
             h('select', {
               className: 'sk-input sk-session-select', value: sessionId || '',
               title: '画板绑定的会话（模型画到这里、也发给这个会话的模型）',
-              onChange: (e) => { userPickedRef.current = true; shared.setSessionId(e.target.value); setSessionId(e.target.value) },
+              onChange: (e) => { userPickedRef.current = true; shared.setSessionId(e.target.value) },
             },
               !sessionId && h('option', { value: '' }, '请选择会话…'),
               sessionId && !sessions.some((s) => s.id === sessionId) && h('option', { value: sessionId }, `会话 ${sessionId.slice(0, 8)}…`),
@@ -2282,7 +2347,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'sk-topbar-right' },
             h('span', { className: `sk-status-pill ${agentStatus === 'running' ? 'running' : diff.isEmpty ? 'clean' : 'dirty'}` },
               h('i', { className: 'sk-dot' }),
-              !agentOnline ? '会话未在线（去左侧列表打开该会话）' : agentStatus === 'running' ? '模型正在工作…' : diff.isEmpty ? '与模型认知一致' : `有 ${diff.counts?.changedSections ?? 1} 处手改未发给模型`,
+              blocked ? '保存已暂停' : dirtyRef.current ? '本地改动待保存' : !agentOnline ? '会话未在线（去左侧列表打开该会话）' : agentStatus === 'running' ? '模型正在工作…' : diff.isEmpty ? '与模型认知一致' : `有 ${diff.counts?.changedSections ?? 1} 处手改未发给模型`,
             ),
             h('div', { className: 'sk-export-menu', ref: exportMenuRef },
               h('button', {
@@ -2291,6 +2356,7 @@ window.__ModuleLoader__.load({
                 title: '展开导出选项：下载多图层 SVG、导出豆包细化包（PNG+说明）或复制 SVG 代码',
               }, `导出 SVG ${exportMenuOpen ? '▴' : '▾'}`),
               exportMenuOpen && h('div', { className: 'sk-export-dropdown', role: 'menu' },
+                h('button',{type:'button',className:'sk-export-item',onClick:()=>{setExportMenuOpen(false); backupLocal()}},'下载本地 JSON 备份（含附言）'),
                 h('button', {
                   type: 'button', className: 'sk-export-item', disabled: exportingDoubao,
                   onClick: () => { setExportMenuOpen(false); void exportForDoubao() },
@@ -2314,10 +2380,20 @@ window.__ModuleLoader__.load({
                 ),
               ),
             ),
-            h('button', { type: 'button', className: 'sk-btn sk-btn-sk-primary', onClick: sendToModel, disabled: sending || !sessionId || !doc || !agentOnline }, sending ? '发送中…' : '发送给模型'),
+            h('button', { type: 'button', className: 'sk-btn sk-btn-sk-primary', onClick: sendToModel, disabled: !!blocked || sending || !sessionId || !doc || !agentOnline }, sending ? '发送中…' : '发送给模型'),
           ),
         ),
 
+        blocked && h('div', {role:'alert',style:{background:'#fff1d5',color:'#643c00',padding:8}},
+          '自动保存已暂停。' + blocked + ' ',
+          h('button',{type:'button',className:'sk-btn',onClick:backupLocal},'下载本地 JSON'),
+          canRetryRef.current && h('button',{type:'button',className:'sk-btn',onClick:()=>{
+            blockedRef.current = ''
+            setBlocked('')
+            void flushSave()
+          }},'修正后重试保存'),
+          h('button',{type:'button',className:'sk-btn',onClick:reloadLatest},'载入最新画布'),
+        ),
         // 主体三栏
         h('div', { className: 'sk-body' },
           // 左栏：图层 + 快速添加
@@ -2705,7 +2781,7 @@ window.__ModuleLoader__.load({
                 placeholder: '给模型捎句话（可选），例如：椅子再往桌边靠拢一点',
                 onChange: (e) => setNote(e.target.value),
               }),
-              h('button', { type: 'button', className: 'sk-btn sk-btn-sk-primary sk-send-btn', disabled: sending || !sessionId || !doc || !agentOnline, onClick: sendToModel },
+              h('button', { type: 'button', className: 'sk-btn sk-btn-sk-primary sk-send-btn', disabled: !!blocked || sending || !sessionId || !doc || !agentOnline, onClick: sendToModel },
                 sending ? '正在发送…' : !agentOnline ? '会话未在线（请先打开会话）' : '📤 发送修改给模型',
               ),
               sendFeedback && h('div', { className: `sk-send-feedback ${sendFeedback.kind}` }, sendFeedback.text),

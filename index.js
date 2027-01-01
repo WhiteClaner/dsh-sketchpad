@@ -3,11 +3,12 @@
  * 多图层纯矢量草图协作：
  * - 模型通过 `sketch` 工具按“语义物体/部件”创建图层（桌子一个图层、椅子一个图层…）
  * - 用户在 Web 画板中移动/缩放/旋转图层或图层内单个图形、新增图形、调整颜色与图层顺序
- * - 用户一键把“改了什么 / 没改什么”的结构化 Diff + 当前完整场景回传给模型
+ * - 用户一键把“改了什么 / 没改什么”的结构化 Diff + 当前场景路径回传给模型
  */
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 
 const SHAPE_TYPES = new Set(['rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'path', 'text'])
 const DEFAULT_BG = '#ffffff'
@@ -27,7 +28,7 @@ const str = (v, fallback) => (typeof v === 'string' && v.length > 0 ? v : fallba
 const clone = typeof structuredClone === 'function' ? (v) => structuredClone(v) : (v) => JSON.parse(JSON.stringify(v))
 
 function uid(prefix) {
-  return `${prefix}_${crypto.randomBytes(3).toString('hex')}`
+  return `${prefix}_${crypto.randomBytes(10).toString('hex')}`
 }
 
 function escapeXml(s) {
@@ -45,7 +46,7 @@ function safeColor(v, fallback) {
   if (typeof v !== 'string') return fallback
   const s = v.trim()
   if (s === 'none') return 'none'
-  if (/^#[0-9a-fA-F]{3,4}$/.test(s)) return '#' + s.slice(1).split('').map((c) => c + c).join('')
+  if (/^#[0-9a-fA-F]{3,4}$/.test(s)) return '#' + s.slice(1).split('').map((c) => c + c).join('').toLowerCase()
   if (/^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(s)) return s.toLowerCase()
   if (/^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(\s*,\s*(0|1|0?\.\d+))?\s*\)$/i.test(s)) return s
   return fallback
@@ -66,7 +67,7 @@ function toPoints(input) {
         if (i % 2 === 0) {
           const x = Number(item)
           const y = Number(arr[i + 1])
-          if (Number.isFinite(x) && Number.isFinite(y)) acc.push([x, y])
+          if (Number.isFinite(x) && Number.isFinite(y)) acc.push([finiteNum(x, 0), finiteNum(y, 0)])
         }
         return acc
       }, [])
@@ -232,23 +233,28 @@ function pathPoints(d) {
   const pts = []
   let cmd = ''
   let i = 0
-  let x = 0, y = 0
+  let x = 0, y = 0, startX = 0, startY = 0
   while (i < tokens.length) {
     if (/^[a-zA-Z]$/.test(tokens[i])) {
       cmd = tokens[i++]
-      if (cmd.toLowerCase() === 'z') { pts.push({ x, y }); continue }
+      if (cmd.toLowerCase() === 'z') {
+        x = startX
+        y = startY
+        cmd = ''
+        continue
+      }
     }
     if (!cmd) { i++; continue }
     const lower = cmd.toLowerCase()
     const n = arity[lower]
-    if (n === undefined || i + n > tokens.length) break
+    if (!n || i + n > tokens.length) break
     const rawVals = tokens.slice(i, i + n).map(Number)
     if (rawVals.some((v) => !Number.isFinite(v))) { i += n; continue }
     const vals = rawVals.map((v) => clamp(v, -MAX_COORD, MAX_COORD))
     i += n
     const rel = cmd !== cmd.toUpperCase()
     switch (lower) {
-      case 'm': x = rel ? x + vals[0] : vals[0]; y = rel ? y + vals[1] : vals[1]; pts.push({ x, y }); cmd = rel ? 'l' : 'L'; break
+      case 'm': x = rel ? x + vals[0] : vals[0]; y = rel ? y + vals[1] : vals[1]; startX = x; startY = y; pts.push({ x, y }); cmd = rel ? 'l' : 'L'; break
       case 'l': x = rel ? x + vals[0] : vals[0]; y = rel ? y + vals[1] : vals[1]; pts.push({ x, y }); break
       case 'h': x = rel ? x + vals[0] : vals[0]; pts.push({ x, y }); break
       case 'v': y = rel ? y + vals[0] : vals[0]; pts.push({ x, y }); break
@@ -550,7 +556,7 @@ const COMPARE_KEYS = ['fill', 'stroke', 'strokeWidth', 'opacity', 'dash', 'x', '
 /** 画板 UI 预览用的 Diff（预览框仅显示十余行，截断长文本避免每次自动保存传输上百 KB；发给模型的 Diff 仍用完整版） */
 function diffForClient(d) {
   if (!d || d.isEmpty || d.text.length <= 6000) return d
-  return { isEmpty: false, text: d.text.slice(0, 6000) + `\n…（改动较多，此处仅预览前 6000 字；点击「发送给模型」时会提交完整清单）`, counts: d.counts }
+  return { isEmpty: false, text: d.text.slice(0, 6000) + `\n…（改动较多，此处仅预览前 6000 字；发送时最多附带前 18000 字符的差异）`, counts: d.counts }
 }
 
 /**
@@ -612,7 +618,7 @@ function diffDocs(baseRaw, curRaw) {
       const bOrder = bl.shapes.filter((s) => curCommon.has(s.id)).map((s) => s.id)
       const cOrder = cl.shapes.filter((s) => baseCommon.has(s.id)).map((s) => s.id)
       if (bOrder.length > 1 && bOrder.some((id, i) => id !== cOrder[i])) {
-        lLines.push(`内部图形堆叠顺序已调整，当前从底层到顶层依次为：${cl.shapes.map((s) => `${TYPE_LABEL[s.type] || s.type}#${s.id}`).join(' → ')}（越靠后越在上层遮挡前面的图形；各图形自身位置与大小未变）`)
+        lLines.push(`内部图形堆叠顺序已调整，当前从底层到顶层依次为：${cl.shapes.map((s) => `${TYPE_LABEL[s.type] || s.type}#${s.id}`).join(' → ')}（越靠后越在上层遮挡前面的图形）`)
       }
     }
     const subLines = []
@@ -660,7 +666,6 @@ function diffDocs(baseRaw, curRaw) {
 // ---------- 会话存储（内存 + 磁盘 JSON/SVG） ----------
 
 const entries = new Map()
-const loading = new Map()
 // 缓存已解析会话的工作目录，避免会话离线后 fallback 到进程默认目录导致草稿读写位置漂移
 const cwdCache = new Map()
 
@@ -744,129 +749,179 @@ async function atomicWrite(file, content) {
   }
 }
 
-function persist(ctx, sessionId, entry, opts = {}) {
-  // 每个会话串行写盘，避免并发写导致旧版本后完成覆盖新版本。
-  // opts.writeSvg === false 时只写紧凑 JSON 草稿（用于高频自动保存，避免每次重算并写入大 SVG）；
-  // 模型改图、用户发送给模型、导出 SVG 时仍会同步生成最新多图层 SVG。
-  const writeSvg = opts.writeSvg !== false
-  const snapshot = { rev: entry.rev, doc: clone(entry.doc), baseline: clone(entry.baseline), lastModifiedBy: entry.lastModifiedBy, updatedAt: entry.updatedAt }
-  const writeTask = async () => {
-    try {
-      const p = storagePaths(ctx, sessionId)
-      await fs.mkdir(p.dir, { recursive: true })
-      await atomicWrite(p.json, JSON.stringify({ version: 1, ...snapshot }))
-      if (writeSvg) await atomicWrite(p.svg, docToSvg(snapshot.doc))
-      return true
-    } catch (err) {
-      console.warn('[dsh-sketch] persist failed:', err?.message || err)
-      return false
-    }
-  }
-  entry.persistQueue = (entry.persistQueue || Promise.resolve()).then(writeTask, writeTask)
-  return entry.persistQueue
-}
-
-/**
- * 将客户端基于 baseRev 编辑后的 doc 合并进当前 Host doc：
- * 仅覆盖客户端相对 baseRev 改动的图层，保留模型在期间修改的其它图层，避免 lost-update。
- */
-function applyClientDoc(entry, clientDocRaw, baseRev) {
-  const clientDoc = normalizeDoc(clientDocRaw)
-  const baseDoc = typeof baseRev === 'number' && entry.history instanceof Map ? entry.history.get(baseRev) : null
-  const bump = () => {
-    entry.rev += 1
-    entry.updatedAt = Date.now()
-    recordRev(entry)
-  }
-  if (baseRev === entry.rev) {
-    entry.doc = clientDoc
-    bump()
-    return { merged: false }
-  }
-  // baseRev 已从历史淘汰：不再整图覆盖模型期间的改动，仅追加客户端新图层并明确告警
-  if (!baseDoc) {
-    const hostIds = new Set(entry.doc.layers.map((l) => l.id))
-    const added = clientDoc.layers.filter((l) => !hostIds.has(l.id))
-    if (added.length) entry.doc = normalizeDoc({ ...entry.doc, layers: [...entry.doc.layers, ...added] })
-    bump()
-    return { merged: true, staleBaseRev: true, keptConcurrentLayers: entry.doc.layers.length - clientDoc.layers.length }
-  }
-  const baseById = new Map(baseDoc.layers.map((l) => [l.id, l]))
-  const clientById = new Map(clientDoc.layers.map((l) => [l.id, l]))
-  const changedIds = new Set()
-  for (const l of clientDoc.layers) {
-    const b = baseById.get(l.id)
-    if (!b || JSON.stringify(b) !== JSON.stringify(l)) changedIds.add(l.id)
-  }
-  const removedIds = new Set(baseDoc.layers.filter((l) => !clientById.has(l.id)).map((l) => l.id))
-
-  const merged = []
-  const used = new Set()
-  let keptConcurrentLayers = 0
-  for (const curLayer of entry.doc.layers) {
-    if (removedIds.has(curLayer.id)) continue
-    if (changedIds.has(curLayer.id) && clientById.has(curLayer.id)) {
-      merged.push(clientById.get(curLayer.id))
-      used.add(curLayer.id)
-    } else {
-      merged.push(curLayer)
-      used.add(curLayer.id)
-      const b = baseById.get(curLayer.id)
-      if (b && JSON.stringify(b) !== JSON.stringify(curLayer)) keptConcurrentLayers++
-    }
-  }
-  for (const cl of clientDoc.layers) {
-    if (!used.has(cl.id) && !baseById.has(cl.id)) merged.push(cl)
-  }
-  // 保留 Host 的 width/height/background，避免客户端旧快照覆盖模型并发修改的画布属性
-  entry.doc = normalizeDoc({ ...entry.doc, layers: merged })
-  bump()
-  return { merged: true, keptConcurrentLayers }
-}
-
-function ensureLoaded(ctx, sessionId) {
-  if (entries.has(sessionId)) return Promise.resolve(entries.get(sessionId))
-  if (loading.has(sessionId)) return loading.get(sessionId)
-  const p = (async () => {
-    let entry = null
-    const sp = storagePaths(ctx, sessionId)
-    // 兼容早期纯下划线命名规则的旧草稿文件，避免升级后读取不到历史画布
-    const legacyBase = String(sessionId).replace(/[^a-zA-Z0-9_-]/g, '_')
-    const legacyJson = path.join(sp.dir, `${legacyBase}.json`)
-    const candidates = legacyBase !== safeName(sessionId) ? [sp.json, legacyJson] : [sp.json]
-    for (const file of candidates) {
-      try {
-        const raw = JSON.parse(await fs.readFile(file, 'utf8'))
-        if (isObj(raw) && isObj(raw.doc)) {
-          const doc = normalizeDoc(raw.doc)
-          entry = {
-            doc,
-            baseline: raw.baseline ? normalizeDoc(raw.baseline) : clone(doc),
-            rev: num(raw.rev, 1),
-            lastModifiedBy: raw.lastModifiedBy === 'model' ? 'model' : 'user',
-            updatedAt: num(raw.updatedAt, Date.now()),
-            history: new Map(),
-          }
-          break
-        }
-      } catch { /* try next */ }
-    }
-    if (!entry) {
-      entry = { doc: emptyDoc(), baseline: emptyDoc(), rev: 1, lastModifiedBy: 'model', updatedAt: Date.now(), history: new Map() }
-    }
-    recordRev(entry)
-    entries.set(sessionId, entry)
-    loading.delete(sessionId)
-    // 限制内存中的会话条目上限，按最久未使用淘汰（磁盘草稿仍保留，可按需重新加载）
+// 仅在同一会话内排队。等待前一项落盘并组装回复后，后一项才能读写该会话。
+const active = new Map()
+async function withBoard(ctx, id, operation) {
+  const previous = active.get(id) || Promise.resolve()
+  const task = previous.catch(() => {}).then(async () => {
+    const entry = await ensureLoaded(ctx, id)
+    // 隔离未提交的修改。历史快照只读，事务只需复制 Map 的索引。
+    const draft = { ...entry, history: new Map(entry.history) }
+    return operation(draft)
+  })
+  active.set(id, task)
+  try { return await task }
+  finally {
+    if (active.get(id) === task) active.delete(id)
     while (entries.size > 32) {
-      const oldestId = entries.keys().next().value
-      if (oldestId === sessionId) break
-      entries.delete(oldestId)
+      const idle = [...entries.keys()].find(key => !active.has(key))
+      if (!idle) break
+      entries.delete(idle)
     }
-    return entry
-  })()
-  loading.set(sessionId, p)
-  return p
+  }
+}
+
+function problem(status, message) {
+  throw Object.assign(new Error(message), { status })
+}
+function validateBoard(doc) {
+  if (!Array.isArray(doc?.layers)) problem(422, '画布缺少 layers 数组')
+  if (doc.layers.length > MAX_LAYERS) problem(422, '图层超过 200 层，请拆分画布')
+  for (const l of doc.layers) {
+    if (!isObj(l) || (l.shapes !== undefined && !Array.isArray(l.shapes))) problem(422, '图层格式错误')
+    if (l.shapes?.length > MAX_SHAPES_PER_LAYER) problem(422, '单层超过 2000 个图形，请拆分图层')
+    for (const s of l.shapes || []) {
+      if (!isObj(s) || !SHAPE_TYPES.has(s.type)) problem(422, '图形类型缺失或不支持')
+      if (s.d?.length > MAX_PATH_LEN || s.text?.length > MAX_TEXT_LEN ||
+          (Array.isArray(s.points) && s.points.length > MAX_POINTS) ||
+          (typeof s.points === 'string' && toPoints(s.points).length > MAX_POINTS)) {
+        problem(422, '图形超限，请拆分路径（20 万字符）、文字（5000 字符）或折线（5000 点）')
+      }
+    }
+  }
+}
+function bump(entry) {
+  entry.rev++
+  entry.updatedAt = Date.now()
+  recordRev(entry)
+}
+
+async function persist(ctx, sessionId, entry, opts = {}) {
+  const p = storagePaths(ctx, sessionId)
+  const {rev, doc, baseline, lastModifiedBy, updatedAt} = entry
+  try {
+    await fs.mkdir(p.dir, {recursive:true})
+    await atomicWrite(p.json, JSON.stringify({version:1, rev, doc, baseline, lastModifiedBy, updatedAt}))
+  } catch (e) {
+    problem(503, '草稿写入失败，请检查目录权限或磁盘空间。' + e.message)
+  }
+  // JSON 是唯一权威数据。发布独立对象，以免稍后推进 baseline 时泄漏未提交的状态。
+  entries.set(sessionId, {...entry, history:new Map(entry.history)})
+  if (opts.writeSvg !== false) {
+    try { await atomicWrite(p.svg, docToSvg(doc)) }
+    catch (e) { problem(503, 'JSON 已保存，SVG 写入失败。' + e.message) }
+  }
+}
+
+const same = isDeepStrictEqual
+function conflict(where) {
+  problem(409, '并发编辑冲突（' + where + '）。请先下载本地 JSON 备份，再载入最新画布并核对修改。')
+}
+
+// 三方合并。标量、点集、路径分别作为原子值；图层及零件按稳定 ID 递归。
+function mergeValue(base, host, local, where) {
+  if (same(local,base) || same(local,host)) return host
+  if (same(host,base)) return local
+  if (![base,host,local].every(isObj)) conflict(where)
+  if (base.type && (base.type !== host.type || base.type !== local.type)) conflict(where + '.type')
+  const result = {}
+  for (const key of new Set([...Object.keys(base), ...Object.keys(host), ...Object.keys(local)])) {
+    const label = where + '.' + key
+    const value = (key === 'layers' || key === 'shapes')
+      ? mergeList(base[key], host[key], local[key], label)
+      : mergeValue(base[key], host[key], local[key], label)
+    if (value !== undefined) result[key] = value
+  }
+  return result
+}
+
+function mergeList(base, host, local, where) {
+  const maps = [base,host,local].map(list => new Map(list.map(o => [o.id,o])))
+  const values = new Map()
+  for (const id of new Set(maps.flatMap(m => [...m.keys()]))) {
+    const [b,h,c] = maps.map(m => m.get(id))
+    const v = mergeValue(b,h,c,where + '[' + id + ']')
+    if (v) values.set(id,v)
+  }
+  // 仅比较三方都存在的成员，避免插入/删除被当成重排。
+  const [b,h,c] = maps.map(m => [...m.keys()].filter(id => maps.every(x => x.has(id))))
+  const order = mergeValue(b,h,c,where + ' 顺序')
+  const common = new Set(order)
+  const groups = new Map([[null,[]], ...order.map(id => [id,[]])])
+  const anchors = new Map()
+  for (const list of [host,local]) {
+    let anchor = null
+    for (const {id} of list) {
+      if (common.has(id)) { anchor = id; continue }
+      if (!values.has(id)) continue
+      if (anchors.has(id)) {
+        if (anchors.get(id) !== anchor) conflict(where + ' 新增位置')
+        continue
+      }
+      anchors.set(id,anchor)
+      groups.get(anchor).push(id)
+    }
+  }
+  return [...groups.get(null), ...order.flatMap(id => [id,...groups.get(id)])].map(id => values.get(id))
+}
+
+function applyClientDoc(entry, raw, baseRev) {
+  validateBoard(raw)
+  const base = entry.history.get(baseRev)
+  if (!base) conflict('找不到版本 ' + baseRev)
+  const local = normalizeDoc(raw)
+  const merged = baseRev !== entry.rev
+  const next = merged ? mergeValue(base,entry.doc,local,'画布') : local
+  validateBoard(next)
+  const ids = next.layers.flatMap(l => l.shapes.map(s => s.id))
+  if (new Set(ids).size !== ids.length) conflict('图形 ID 跨层重复')
+  if (!same(entry.doc,next)) {
+    entry.doc = next
+    entry.lastModifiedBy = 'user'
+    bump(entry)
+  }
+  return { merged, normalized: !same(raw,local) }
+}
+
+async function ensureLoaded(ctx, sessionId) {
+  if (entries.has(sessionId)) {
+    const hit = entries.get(sessionId)
+    entries.delete(sessionId)
+    entries.set(sessionId, hit)
+    return hit
+  }
+  let entry = null
+  const sp = storagePaths(ctx, sessionId)
+  // 兼容早期纯下划线命名规则的旧草稿文件，避免升级后读取不到历史画布
+  const legacyBase = String(sessionId).replace(/[^a-zA-Z0-9_-]/g, '_')
+  const legacyJson = path.join(sp.dir, `${legacyBase}.json`)
+  const candidates = legacyBase !== safeName(sessionId) ? [sp.json, legacyJson] : [sp.json]
+  for (const file of candidates) {
+    try {
+      const raw = JSON.parse(await fs.readFile(file, 'utf8'))
+      if (!isObj(raw) || !isObj(raw.doc)) problem(422, '草稿结构不完整')
+      validateBoard(raw.doc)
+      if (raw.baseline) validateBoard(raw.baseline)
+      const doc = normalizeDoc(raw.doc)
+      entry = {
+        doc,
+        baseline: raw.baseline ? normalizeDoc(raw.baseline) : clone(doc),
+        rev: num(raw.rev, 1),
+        lastModifiedBy: raw.lastModifiedBy === 'model' ? 'model' : 'user',
+        updatedAt: num(raw.updatedAt, Date.now()),
+        history: new Map(),
+      }
+      break
+    } catch (err) {
+      if (err.code !== 'ENOENT') problem(503, '无法读取草稿，已停止覆盖。请备份并检查 ' + file + '。' + err.message)
+    }
+  }
+  if (!entry) {
+    entry = { doc: emptyDoc(), baseline: emptyDoc(), rev: 1, lastModifiedBy: 'model', updatedAt: Date.now(), history: new Map() }
+  }
+  recordRev(entry)
+  entries.set(sessionId, entry)
+  return entry
 }
 
 // ---------- 工具定义与执行 ----------
@@ -887,7 +942,7 @@ const LAYER_SCHEMA = {
     visible: { type: 'boolean', description: '是否可见（默认 true）' },
     shapes: { type: 'array', description: '该物体由哪些几何图形组成（画布绝对坐标）。更新已有图层时若省略此字段，则保留该层原有全部图形不变，仅更新图层变换/名称/显隐等属性（最省 token）', items: { type: 'object' } },
   },
-  required: ['name'],
+  anyOf: [{required:['name']}, {required:['id']}],
 }
 
 const TOOL_DESCRIPTION = `在「多图层矢量画板」上绘制和修改纯矢量草图/矢量图（示意图、矢量插画、家具布置、房间布局、产品结构、流程草图等），供用户与你在画板中协作编辑。用户说“画个矢量图 / 画矢量图 / 画矢量插画 / 画个草图”时都用本工具画到画板。
@@ -940,32 +995,16 @@ const round1 = (n) => Math.round((Number(n) || 0) * 10) / 10
 
 /** 单个图层精简序列化：省略默认值字段、坐标保留 1 位小数，减小模型上下文占用 */
 function compactLayerForModel(l) {
-  const o = { id: l.id, name: l.name, pivotX: round1(l.pivotX), pivotY: round1(l.pivotY) }
-  if (l.x) o.x = round1(l.x)
-  if (l.y) o.y = round1(l.y)
-  if (l.scaleX !== 1) o.scaleX = round2(l.scaleX)
-  if (l.scaleY !== 1) o.scaleY = round2(l.scaleY)
-  if (l.rotation) o.rotation = round1(l.rotation)
-  if (l.opacity !== 1) o.opacity = l.opacity
-  if (!l.visible) o.visible = false
-  o.shapes = l.shapes.map((s) => {
-    const so = { id: s.id, type: s.type }
-    const numKeys = ['x', 'y', 'width', 'height', 'rx', 'cx', 'cy', 'r', 'ry', 'x1', 'y1', 'x2', 'y2', 'fontSize']
-    for (const k of numKeys) if (typeof s[k] === 'number' && s[k] !== 0) so[k] = round1(s[k])
-    if (Array.isArray(s.points)) so.points = s.points.map((p) => [round1(p[0]), round1(p[1])])
-    if (s.d !== undefined) so.d = s.d
-    if (s.text !== undefined) so.text = s.text
-    if (s.arrow) so.arrow = true
-    if (s.fill !== undefined && s.fill !== '#dbeafe') so.fill = s.fill
-    if (s.stroke !== DEFAULT_STROKE && s.stroke !== undefined) so.stroke = s.stroke
-    if (s.strokeWidth !== 2) so.strokeWidth = s.strokeWidth
-    if (s.dx) so.dx = round1(s.dx)
-    if (s.dy) so.dy = round1(s.dy)
-    if (s.scaleX !== 1) so.scaleX = round2(s.scaleX)
-    if (s.scaleY !== 1) so.scaleY = round2(s.scaleY)
-    if (s.rotate) so.rotate = round1(s.rotate)
-    if (s.opacity !== 1) so.opacity = s.opacity
-    if (s.dash) so.dash = s.dash
+  const o = { ...l }
+  for (const [key,value] of Object.entries({x:0,y:0,rotation:0,scaleX:1,scaleY:1,visible:true,opacity:1})) {
+    if (o[key] === value) delete o[key]
+  }
+  o.shapes = l.shapes.map(s => {
+    const so = {...s}
+    // 保留几何与颜色，包括默认端点为 80 的 x2/y2，以及随类型变化的填充和描边。
+    for (const [key,value] of Object.entries({dx:0,dy:0,rotate:0,scaleX:1,scaleY:1,opacity:1,strokeWidth:2})) {
+      if (so[key] === value) delete so[key]
+    }
     return so
   })
   return o
@@ -1006,19 +1045,21 @@ async function runSketchTool(ctx, args, exec) {
     ? `（已写入主会话共享画板，会话 ID：${sessionId}；用户和主代理均可直接查看并继续合成）`
     : ''
 
-  const entry = await ensureLoaded(ctx, sessionId)
+  return withBoard(ctx, sessionId, entry => executeSketch(ctx, sessionId, entry, args, shareNote))
+}
+
+async function executeSketch(ctx, sessionId, entry, args, shareNote) {
   const pendingDiff = diffDocs(entry.baseline, entry.doc)
   const action = args?.action
 
   const commitModel = (nextDoc, syncBaselineAll) => {
+    validateBoard(nextDoc)
     entry.doc = normalizeDoc(nextDoc)
     if (syncBaselineAll) {
       entry.baseline = clone(entry.doc)
     }
-    entry.rev += 1
     entry.lastModifiedBy = 'model'
-    entry.updatedAt = Date.now()
-    recordRev(entry)
+    bump(entry)
     return persist(ctx, sessionId, entry)
   }
 
@@ -1041,10 +1082,15 @@ async function runSketchTool(ctx, args, exec) {
 
     case 'upsert_layer': {
       if (!isObj(args.layer)) return { ok: false, message: 'upsert_layer 操作需要提供 layer 对象。' }
-      const rawId = typeof args.layer.id === 'string' ? args.layer.id : ''
+      const rawId = typeof args.layer.id === 'string' && args.layer.id.trim() ? args.layer.id : ''
       const rawName = typeof args.layer.name === 'string' ? args.layer.name : ''
       let idx = rawId ? entry.doc.layers.findIndex((l) => l.id === rawId) : -1
-      if (idx < 0 && rawName) idx = entry.doc.layers.findIndex((l) => l.name === rawName)
+      if (!rawId.trim() && !rawName.trim()) problem(422, '请提供图层 id 或名称')
+      if (!rawId && rawName) {
+        const matches = entry.doc.layers.filter(l => l.name === rawName)
+        if (matches.length > 1) problem(422, '存在同名图层，请按 id 更新')
+        idx = entry.doc.layers.indexOf(matches[0])
+      }
 
       // 冲突集合只统计“其它图层”的 id，允许被替换图层沿用原有图层 id 和图形 id（保证 Diff 连续）
       const targetId = idx >= 0 ? entry.doc.layers[idx].id : null
@@ -1056,31 +1102,31 @@ async function runSketchTool(ctx, args, exec) {
       // 1) 更新已有图层时省略 shapes：仅改图层变换/名称/显隐等属性，完整保留原图形；
       // 2) mergeShapes: true：按图形 id 局部合并传入零件（允许只传 { id, dx, dy } 等部分字段），未列出的零件原样保留。
       let shapesForLayer = args.layer.shapes
+      if (shapesForLayer !== undefined && !Array.isArray(shapesForLayer)) problem(422, 'shapes 必须为数组')
       if (targetBefore && !Array.isArray(shapesForLayer)) {
         shapesForLayer = targetBefore.shapes
       } else if (targetBefore && args.mergeShapes === true && Array.isArray(shapesForLayer)) {
         const baseList = targetBefore.shapes.map((s) => clone(s))
         const idxById = new Map(baseList.map((s, i) => [s.id, i]))
         const additions = []
+        const seen = new Set()
         for (const rawS of shapesForLayer) {
-          if (!isObj(rawS)) continue
+          if (!isObj(rawS)) problem(422, '图形补丁格式错误')
+          if (rawS.id && seen.has(rawS.id)) problem(422, '零件补丁包含重复 id')
+          if (rawS.id) seen.add(rawS.id)
           if (rawS.id && idxById.has(rawS.id)) {
             const at = idxById.get(rawS.id)
             baseList[at] = { ...baseList[at], ...rawS }
           } else if (rawS.type) {
             additions.push(rawS)
-          }
+          } else problem(422, '新增图形必须指定 type，请检查图形 id')
         }
         shapesForLayer = [...baseList, ...additions]
       }
-      const incoming = normalizeLayer({ ...args.layer, shapes: shapesForLayer }, usedLayerIds, usedShapeIds)
-      if (targetId) incoming.id = targetId
-      else if (rawId && !usedLayerIds.has(rawId)) incoming.id = rawId
-      // 保留已有图层的固定旋转/缩放支点，避免模型局部更新时用户摆好的内容被动漂移
-      if (targetBefore && typeof args.layer.pivotX !== 'number' && typeof args.layer.pivotY !== 'number') {
-        incoming.pivotX = targetBefore.pivotX
-        incoming.pivotY = targetBefore.pivotY
-      }
+      const combined = { ...targetBefore, ...args.layer, shapes: shapesForLayer }
+      validateBoard({layers:[combined]})
+      if (targetId) combined.id = targetId
+      const incoming = normalizeLayer(combined, usedLayerIds, usedShapeIds)
       const layerUserChanged = targetBefore && (entry.baseline.layers || []).some((l) => l.id === targetId && JSON.stringify(l) !== JSON.stringify(targetBefore))
       let overwrittenUserNote = ''
       if (layerUserChanged) {
@@ -1088,27 +1134,51 @@ async function runSketchTool(ctx, args, exec) {
           { width: entry.doc.width, height: entry.doc.height, layers: (entry.baseline.layers || []).filter((l) => l.id === targetId) },
           { width: entry.doc.width, height: entry.doc.height, layers: [targetBefore] },
         )
-        overwrittenUserNote = `【提醒：你本次替换的图层「${incoming.name}」上原本有用户的手动修改，已被本次新内容替换】：\n${oneDiff.text}\n若用户希望保留那些手动调整，请据此在新图层中恢复。`
+        overwrittenUserNote = `【提醒：本次更新前，图层「${incoming.name}」已有以下手动修改，请核对更新结果】：\n${oneDiff.text}\n若用户希望保留那些手动调整，请据此在新图层中恢复。`
       }
 
       const next = { ...entry.doc, layers: entry.doc.layers.map((l) => ({ ...l })) }
       if (idx >= 0) next.layers[idx] = incoming
       else next.layers.push(incoming)
 
-      // 局部同步 baseline：只更新被替换/新增的图层，其它图层保持 baseline 原状，
-      // 这样其它图层上尚未告知模型的用户手动修改仍然保留在 pendingDiff 中，不会丢！
-      const nextBaselineLayers = (entry.baseline.layers || []).filter((l) => l.id !== incoming.id).map((l) => ({ ...l }))
-      nextBaselineLayers.push(incoming)
-      const orderMap = new Map(next.layers.map((l, i) => [l.id, i]))
-      nextBaselineLayers.sort((a, b) => (orderMap.get(a.id) ?? 0) - (orderMap.get(b.id) ?? 0))
-
-      entry.doc = normalizeDoc(next)
-      entry.baseline = normalizeDoc({ ...entry.doc, layers: nextBaselineLayers })
-      entry.rev += 1
-      entry.lastModifiedBy = 'model'
-      entry.updatedAt = Date.now()
-      recordRev(entry)
-      await persist(ctx, sessionId, entry)
+      // 仅确认补丁显式触及的字段。未发送的画布、排序及同层手改仍需保留。
+      const baseline = clone(entry.baseline)
+      const prior = baseline.layers.find(l => l.id === incoming.id)
+      if (!targetBefore) {
+        // 模型使用已被用户删除的 ID 重建图层时，同步该 ID 的整个基线。
+        if (prior) baseline.layers.splice(baseline.layers.indexOf(prior),1)
+        baseline.layers.push(incoming)
+      } else if (prior) {
+        for (const key of Object.keys(args.layer)) {
+          if (key !== 'shapes' && Object.hasOwn(incoming,key)) prior[key] = incoming[key]
+        }
+        if (Array.isArray(args.layer.shapes)) {
+          if (!args.mergeShapes) prior.shapes = incoming.shapes
+          else {
+            const beforeIds = new Set(targetBefore?.shapes.map(s => s.id))
+            const original = new Map(prior.shapes.map(s => [s.id,s]))
+            const patches = new Map(args.layer.shapes.map(s => [s.id,s]))
+            for (const shape of incoming.shapes) {
+              const old = original.get(shape.id)
+              if (!beforeIds.has(shape.id)) {
+                if (old) prior.shapes.splice(prior.shapes.indexOf(old),1)
+                prior.shapes.push(shape)
+                continue
+              }
+              const patch = patches.get(shape.id)
+              if (!old || !patch) continue
+              if (old.type !== shape.type) prior.shapes[prior.shapes.indexOf(old)] = shape
+              else for (const key of Object.keys(patch)) {
+                if (Object.hasOwn(shape,key)) old[key] = shape[key]
+                else delete old[key]
+              }
+            }
+          }
+        }
+      }
+      validateBoard(baseline)
+      entry.baseline = baseline
+      await commitModel(next,false)
 
       const remainingDiff = diffDocs(entry.baseline, entry.doc)
       const result = {
@@ -1124,7 +1194,12 @@ async function runSketchTool(ctx, args, exec) {
     case 'remove_layer': {
       const key = String(args.layerId || args.name || '').trim()
       if (!key) return { ok: false, message: 'remove_layer 需要提供 layerId（图层 id 或名称）。' }
-      const idx = entry.doc.layers.findIndex((l) => l.id === key || l.name === key)
+      let idx = entry.doc.layers.findIndex(l => l.id === key)
+      if (idx < 0) {
+        const matches = entry.doc.layers.filter(l => l.name === key)
+        if (matches.length > 1) problem(422, '存在同名图层，请按 id 删除')
+        idx = entry.doc.layers.indexOf(matches[0])
+      }
       if (idx < 0) return { ok: false, message: `未找到图层「${key}」。当前图层：\n${summarizeLayers(entry.doc)}` }
       const removedName = entry.doc.layers[idx].name
       const removedId = entry.doc.layers[idx].id
@@ -1148,7 +1223,10 @@ async function runSketchTool(ctx, args, exec) {
       const changes = pendingDiff.isEmpty ? '' : pendingDiff.text
       const wantIds = Array.isArray(args.layerIds) ? args.layerIds.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()) : []
       const includeAll = args.includeShapes === true
-      entry.baseline = clone(entry.doc)
+      if (!pendingDiff.isEmpty) {
+        entry.baseline = clone(entry.doc)
+        bump(entry)
+      }
       await persist(ctx, sessionId, entry)
       let message
       const result = { ok: true, layersSummary: summarizeLayers(entry.doc) }
@@ -1221,7 +1299,8 @@ export function apply(ctx) {
       render: renderToolResult,
     },
     async execute(args, exec) {
-      return runSketchTool(ctx, args, exec)
+      try { return await runSketchTool(ctx, args, exec) }
+      catch (err) { return {ok:false, message:err.message} }
     },
   }
   const tools = ctx.get('tools')
@@ -1334,153 +1413,156 @@ export function apply(ctx) {
             return
           }
 
-          const entry = await ensureLoaded(ctx, sessionId)
-
-          if (body.action === 'get') {
-            const agent = agents?.get?.(sessionId)
-            const statusFields = { agentStatus: agent?.status || 'idle', agentOnline: Boolean(agent) }
-            // 增量轮询：客户端已知最新 rev 时不重算 Diff、不回传整个大画布 JSON（仅回几十字节状态）
-            if (typeof body.knownRev === 'number' && body.knownRev === entry.rev) {
-              sendJson(200, { ok: true, rev: entry.rev, unchanged: true, lastModifiedBy: entry.lastModifiedBy, ...statusFields })
-              return
-            }
-            sendJson(200, {
-              ok: true,
-              doc: entry.doc,
-              rev: entry.rev,
-              lastModifiedBy: entry.lastModifiedBy,
-              updatedAt: entry.updatedAt,
-              ...statusFields,
-              diff: diffForClient(diffDocs(entry.baseline, entry.doc)),
-              paths: storagePaths(ctx, sessionId),
-            })
-            return
-          }
-
-          if (body.action === 'save') {
-            if (!isObj(body.doc)) {
-              sendJson(400, { ok: false, message: '缺少 doc' })
-              return
-            }
-            const mergeInfo = applyClientDoc(entry, body.doc, body.baseRev)
-            entry.lastModifiedBy = 'user'
-            // 高频草稿保存只写紧凑 JSON，不重生成多图层 SVG
-            const persisted = await persist(ctx, sessionId, entry, { writeSvg: false })
-            const payload = {
-              ok: true,
-              rev: entry.rev,
-              diff: diffForClient(diffDocs(entry.baseline, entry.doc)),
-              persisted,
-            }
-            // 仅在发生三方合并、Host 返回文档与客户端不一致时才回传完整 doc，避免每次保存多传输几百 KB
-            if (mergeInfo.merged) payload.doc = entry.doc
-            if (!persisted) payload.warning = '后台磁盘写入失败，当前修改仅保存在内存中（请勿关闭 DSH，检查磁盘空间或目录权限）'
-            sendJson(200, payload)
-            return
-          }
-
-          if (body.action === 'export_svg') {
-            const doc = isObj(body.doc) ? normalizeDoc(body.doc) : entry.doc
-            const svg = docToSvg(doc)
-            const p = storagePaths(ctx, sessionId)
-            const outFile = path.join(p.dir, `${safeName(sessionId)}-export.svg`)
-            let svgSaved = false
-            try {
-              await fs.mkdir(p.dir, { recursive: true })
-              await atomicWrite(outFile, svg)
-              svgSaved = true
-            } catch { /* ignore write error */ }
-            sendJson(200, { ok: true, svg, path: svgSaved ? outFile : undefined })
-            return
-          }
-
-          if (body.action === 'send') {
-            if (!isObj(body.doc)) {
-              sendJson(400, { ok: false, message: '缺少 doc' })
-              return
-            }
-            const note = typeof body.note === 'string' ? body.note.trim() : ''
-            const mergeInfo = applyClientDoc(entry, body.doc, body.baseRev)
-            const diff = diffDocs(entry.baseline, entry.doc)
-            const staleWarning = mergeInfo.staleBaseRev
-              ? '注意：保存期间模型已多次更新，旧版本基线已过期；已保留模型当前画布并仅追加你新增的图层，部分对旧图层的手改可能未合入，请核对画布。'
-              : ''
-
-            if (!note && diff.isEmpty) {
-              entry.lastModifiedBy = 'user'
-              await persist(ctx, sessionId, entry)
+          await withBoard(ctx, sessionId, async (entry) => {
+            if (body.action === 'get') {
+              const agent = agents?.get?.(sessionId)
+              const statusFields = { agentStatus: agent?.status || 'idle', agentOnline: Boolean(agent) }
+              // 增量轮询：客户端已知最新 rev 时不重算 Diff、不回传整个大画布 JSON（仅回几十字节状态）
+              if (typeof body.knownRev === 'number' && body.knownRev === entry.rev) {
+                sendJson(200, { ok: true, rev: entry.rev, unchanged: true, lastModifiedBy: entry.lastModifiedBy, ...statusFields })
+                return
+              }
               sendJson(200, {
-                ok: false, nothingToSend: true, rev: entry.rev, doc: entry.doc, diff,
-                message: '自模型上次查看以来画布没有新的改动，也没有填写附言。你可以先移动/新增图形，或写一句给模型的指令。',
+                ok: true,
+                doc: entry.doc,
+                rev: entry.rev,
+                lastModifiedBy: entry.lastModifiedBy,
+                updatedAt: entry.updatedAt,
+                ...statusFields,
+                diff: diffForClient(diffDocs(entry.baseline, entry.doc)),
+                paths: storagePaths(ctx, sessionId),
               })
               return
             }
 
-            const agent = agents?.get?.(sessionId)
-            if (!agent || typeof agent.followup !== 'function') {
+            if (body.action === 'save') {
+              if (!isObj(body.doc)) {
+                sendJson(400, { ok: false, message: '缺少 doc' })
+                return
+              }
+              const mergeInfo = applyClientDoc(entry, body.doc, body.baseRev)
+              // 高频草稿保存只写紧凑 JSON，不重生成多图层 SVG
+              await persist(ctx, sessionId, entry, { writeSvg: false })
+              const payload = {
+                ok: true,
+                rev: entry.rev,
+                diff: diffForClient(diffDocs(entry.baseline, entry.doc)),
+                persisted: true,
+                ...mergeInfo,
+              }
+              // 仅在发生三方合并、Host 返回文档与客户端不一致时才回传完整 doc，避免每次保存多传输几百 KB
+              if (mergeInfo.merged || mergeInfo.normalized) payload.doc = entry.doc
+              sendJson(200, payload)
+              return
+            }
+
+            if (body.action === 'export_svg') {
+              if (isObj(body.doc)) validateBoard(body.doc)
+              const doc = isObj(body.doc) ? normalizeDoc(body.doc) : entry.doc
+              const svg = docToSvg(doc)
+              const p = storagePaths(ctx, sessionId)
+              const outFile = path.join(p.dir, `${safeName(sessionId)}-export.svg`)
+              let svgSaved = false
+              try {
+                await fs.mkdir(p.dir, { recursive: true })
+                await atomicWrite(outFile, svg)
+                svgSaved = true
+              } catch { /* ignore write error */ }
+              sendJson(200, { ok: true, svg, path: svgSaved ? outFile : undefined })
+              return
+            }
+
+            if (body.action === 'send') {
+              if (!isObj(body.doc)) {
+                sendJson(400, { ok: false, message: '缺少 doc' })
+                return
+              }
+              const note = typeof body.note === 'string' ? body.note.trim() : ''
+              const mergeInfo = applyClientDoc(entry, body.doc, body.baseRev)
+              const diff = diffDocs(entry.baseline, entry.doc)
+              // 消息内引用文件，先写入可读快照。投递失败时不推进认知基线。
               await persist(ctx, sessionId, entry)
+
+              if (!note && diff.isEmpty) {
+                sendJson(200, {
+                  ok: false, nothingToSend: true, rev: entry.rev, doc: entry.doc, diff, ...mergeInfo,
+                  message: '自模型上次查看以来画布没有新的改动，也没有填写附言。你可以先移动/新增图形，或写一句给模型的指令。',
+                })
+                return
+              }
+
+              const agent = agents?.get?.(sessionId)
+              if (!agent || typeof agent.followup !== 'function') {
+                sendJson(200, {
+                  ok: false, offline: true, rev: entry.rev, doc: entry.doc, diff, ...mergeInfo,
+                  message: '该会话当前未在线（模型未加载），修改已为你保存在画板草稿中。请先在 DSH 左侧会话列表里点击打开该会话使其上线，再回画板点击「发送给模型」。',
+                })
+                return
+              }
+
+              const p = storagePaths(ctx, sessionId)
+              // Diff 过长时智能截断保护（正常手改 Diff 一般 1~5KB；完整数据已落盘可随时 read）
+              const diffTextForPrompt = diff.text.length > 18000
+                ? diff.text.slice(0, 18000) + '\n…（文字 Diff 超长已截断；可用 sketch read 按图层读取当前坐标，完整场景见磁盘 JSON）'
+                : diff.text
+              const promptParts = []
+              if (note) promptParts.push(`【用户在画板上的附言】\n${note}`)
+              promptParts.push('【用户在「画板」上手动调整了草图，以下是精确变更报告（已区分改了的和没改的）】')
+              promptParts.push(diff.isEmpty
+                ? '本次用户没有额外修改画布元素（仅发送附言），画布与上次一致。'
+                : diffTextForPrompt)
+              promptParts.push(`【当前图层概览（从底层到顶层）】\n${summarizeLayers(entry.doc)}`)
+              promptParts.push(
+                `【数据位置与低耗读取/修改方式（本条消息刻意不内联全部顶点坐标，为你节省上下文）】\n` +
+                `- 完整场景 JSON 已保存：${p.json}（紧凑 JSON，画布数据位于 .doc 字段）；多图层 SVG 已同步至：${p.svg}\n` +
+                `- 需要查看某几个图层的内部几何时，调用 sketch({ action: "read", layerIds: ["图层id或名称"] }) 只读所需图层（不要每次读全量坐标）。\n` +
+                `- 修改画布时请严守局部更新：①只移动/旋转/缩放整层用 upsert_layer 传 { id, name, x, y, rotation, ... } 且省略 shapes（保留原图形）；②只改层内几个零件用 upsert_layer + mergeShapes: true 只传变动零件；③严禁用 draw 重发整幅坐标！请保留用户已改好的图层和未改属性，处理后简要说明你的调整。`
+              )
+
+              const message = {
+                id: crypto.randomUUID(),
+                role: 'user',
+                content: [{ type: 'text', text: promptParts.join('\n\n') }],
+                source: { kind: 'user' },
+              }
+
+              try {
+                await agent.followup(message)
+              } catch (err) {
+                sendJson(502, { ok: false, rev: entry.rev, doc: entry.doc, diff, ...mergeInfo, message: `发送给模型失败：${err?.message || String(err)}` })
+                return
+              }
+
+              // 消息已交付，二次写入失败时不能引导用户重复发送。
+              let warn
+              if (!diff.isEmpty) {
+                entry.baseline = clone(entry.doc)
+                bump(entry)
+                try { await persist(ctx, sessionId, entry, {writeSvg:false}) }
+                catch {
+                  warn = '已发送，但同步标记未写入磁盘。请勿重复发送，重启后可能再次显示这次差异。'
+                  entries.set(sessionId, entry)
+                }
+              }
+
               sendJson(200, {
-                ok: false, offline: true, rev: entry.rev, doc: entry.doc, diff,
-                message: '该会话当前未在线（模型未加载），修改已为你保存在画板草稿中。请先在 DSH 左侧会话列表里点击打开该会话使其上线，再回画板点击「发送给模型」。',
+                ok: true,
+                rev: entry.rev,
+                doc: entry.doc,
+                ...mergeInfo,
+                diffText: diff.text,
+                warning: warn,
+                message: agent.status === 'running'
+                  ? '模型正在运行当前回合，你的修改已排队，本轮结束后模型会收到并处理。画板会自动刷新模型的修改。'
+                  : '已发送给模型！模型正在阅读你的修改并处理，画板有更新会自动刷新。',
               })
               return
             }
 
-            const p = storagePaths(ctx, sessionId)
-            // Diff 过长时智能截断保护（正常手改 Diff 一般 1~5KB；完整数据已落盘可随时 read）
-            const diffTextForPrompt = diff.text.length > 18000
-              ? diff.text.slice(0, 18000) + '\n…（文字 Diff 超长已截断；完整精确差异与坐标可调用 sketch({ action: "read" }) 或读取磁盘草稿 JSON 获取）'
-              : diff.text
-            const promptParts = []
-            if (note) promptParts.push(`【用户在画板上的附言】\n${note}`)
-            promptParts.push('【用户在「画板」上手动调整了草图，以下是精确变更报告（已区分改了的和没改的）】')
-            promptParts.push(diff.isEmpty
-              ? '本次用户没有额外修改画布元素（仅发送附言），画布与上次一致。'
-              : diffTextForPrompt)
-            promptParts.push(`【当前图层概览（从底层到顶层）】\n${summarizeLayers(entry.doc)}`)
-            promptParts.push(
-              `【数据位置与低耗读取/修改方式（本条消息刻意不内联全部顶点坐标，为你节省上下文）】\n` +
-              `- 完整场景 JSON 已保存：${p.json}（紧凑 JSON，画布数据位于 .doc 字段）；多图层 SVG 已同步至：${p.svg}\n` +
-              `- 需要查看某几个图层的内部几何时，调用 sketch({ action: "read", layerIds: ["图层id或名称"] }) 只读所需图层（不要每次读全量坐标）。\n` +
-              `- 修改画布时请严守局部更新：①只移动/旋转/缩放整层用 upsert_layer 传 { id, name, x, y, rotation, ... } 且省略 shapes（保留原图形）；②只改层内几个零件用 upsert_layer + mergeShapes: true 只传变动零件；③严禁用 draw 重发整幅坐标！请保留用户已改好的图层和未改属性，处理后简要说明你的调整。`
-            )
-
-            const message = {
-              id: crypto.randomUUID(),
-              role: 'user',
-              content: [{ type: 'text', text: promptParts.join('\n\n') }],
-              source: { kind: 'user' },
-            }
-
-            try {
-              agent.followup(message)
-            } catch (err) {
-              sendJson(500, { ok: false, message: `发送给模型失败：${err?.message || String(err)}` })
-              return
-            }
-
-            // 更新基线：模型现在已知道这些修改
-            entry.baseline = clone(entry.doc)
-            entry.lastModifiedBy = 'user'
-            const persisted = await persist(ctx, sessionId, entry)
-            const warn = [staleWarning, persisted ? '' : '后台磁盘写入失败，草稿仅保存在内存中（请检查磁盘空间或目录权限）'].filter(Boolean).join(' ') || undefined
-
-            sendJson(200, {
-              ok: true,
-              rev: entry.rev,
-              doc: entry.doc,
-              diffText: diff.text,
-              warning: warn,
-              message: agent.status === 'running'
-                ? '模型正在运行当前回合，你的修改已排队，本轮结束后模型会收到并处理。画板会自动刷新模型的修改。'
-                : '已发送给模型！模型正在阅读你的修改并处理，画板有更新会自动刷新。',
-            })
-            return
-          }
-
-          sendJson(400, { ok: false, message: `未知操作：${String(body.action)}` })
+            sendJson(400, { ok: false, message: `未知操作：${String(body.action)}` })
+          })
         } catch (err) {
-          sendJson(500, { ok: false, message: err?.message || String(err) })
+          sendJson(err.status || (err instanceof SyntaxError ? 400 : 500), { ok: false, conflict: err.status === 409, message: err?.message || String(err) })
         }
       },
     })
